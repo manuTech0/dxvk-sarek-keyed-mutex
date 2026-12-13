@@ -1,0 +1,14 @@
+# Build directories
+/build*/
+/_build*/
+*.o
+*.obj
+*.a
+*.dll
+
+# Release artifacts of the toolchain build
+!/dist/**/*.dll
+
+# Editor and OS files
+*.swp
+.DS_Store
