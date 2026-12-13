@@ -17,7 +17,7 @@ namespace dxvk {
    * the exporting and the importing texture, which are identified
    * by the numeric value of the D3D11 shared handle.
    */
-  class D3D11KeyedMutex : public IDXGIKeyedMutex {
+  class D3D11KeyedMutex final : public IDXGIKeyedMutex {
 
   public:
 
