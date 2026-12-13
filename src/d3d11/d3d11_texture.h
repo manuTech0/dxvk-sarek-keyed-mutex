@@ -7,6 +7,7 @@
 
 #include "d3d11_device_child.h"
 #include "d3d11_interfaces.h"
+#include "d3d11_keyed_mutex.h"
 #include "d3d11_resource.h"
 
 namespace dxvk {
@@ -188,6 +189,18 @@ namespace dxvk {
      */
     Rc<DxvkImage> GetImage() const {
       return m_image;
+    }
+
+    /**
+     * \brief Shared keyed mutex
+     *
+     * Returns the keyed mutex object for shared textures
+     * that were created with the keyed mutex flag, or
+     * \c nullptr otherwise.
+     * \returns Keyed mutex object
+     */
+    Com<D3D11KeyedMutex> GetKeyedMutex() const {
+      return m_keyedMutex;
     }
     
     /**
@@ -393,6 +406,7 @@ namespace dxvk {
     VkFormat                      m_packedFormat;
     
     Rc<DxvkImage>                 m_image;
+    Com<D3D11KeyedMutex>          m_keyedMutex;
     std::vector<MappedBuffer>     m_buffers;
     std::vector<MappedInfo>       m_mapInfo;
     
