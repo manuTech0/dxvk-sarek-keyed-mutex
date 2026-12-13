@@ -1,5 +1,9 @@
 # DXVK-Sarek with keyed mutex support
 
+> Keyed mutex support for DXVK-Sarek on old Vulkan 1.2 GPUs, so video
+> cutscenes that share decoded frames through `IDXGIKeyedMutex` stop
+> rendering green.
+
 Patched [DXVK-Sarek](https://github.com/pythonlover02/DXVK-Sarek) v1.15.0 for old
 GPUs that are limited to Vulkan 1.1/1.2, with an implementation of
 `IDXGIKeyedMutex` for shared textures.
@@ -94,3 +98,9 @@ Then set `PROTON_DXVK_SAREK=1` in the game's launch options.
   miss a wake-up in exotic usage patterns.
 - State is intentionally never freed, so handle values that are reused later
   keep their last key.
+
+## License
+
+Distributed under the same zlib license as upstream DXVK and DXVK-Sarek, see
+[LICENSE](LICENSE). This repository is an altered version of DXVK-Sarek; the
+modifications are described in the git history.
