@@ -24,10 +24,6 @@ compiler_args = [
   '-Wno-extern-c-compat',
   '-Wno-unused-const-variable',
   '-Wno-missing-braces',
-  # clang, warnings coming from third party or upstream code
-  '-Wno-nontrivial-memcall',
-  '-Wno-switch-bool',
-  '-Wno-dll-attribute-on-redeclaration',
 ]
 
 link_args = []
