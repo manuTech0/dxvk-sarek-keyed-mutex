@@ -56,9 +56,6 @@ namespace dxvk {
           "\n  MiscFlags:  ", m_desc.MiscFlags,
           "\n  FeatureLevel:  ", pDevice->GetFeatureLevel()));
 
-      if (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)
-        Logger::warn("D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX: not supported.");
-
       imageInfo.shared = true;
       imageInfo.sharing.mode = hSharedHandle == INVALID_HANDLE_VALUE ? DxvkSharedHandleMode::Export : DxvkSharedHandleMode::Import;
       imageInfo.sharing.type = (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE)
@@ -257,13 +254,12 @@ namespace dxvk {
           Com<D3D11Device> device = m_device;
           Rc<DxvkImage> image = m_image;
 
-          m_keyedMutex = new D3D11KeyedMutex(sharedHandle, [device, image] {
+          m_keyedMutex = new D3D11KeyedMutex(m_device, sharedHandle, [device, image] {
             D3D11ImmediateContext* context = device->GetContext();
 
             if (context == nullptr)
               return;
 
-            D3D10DeviceLock lock = context->LockContext();
             context->WaitForResource(
               image, DxvkCsThread::SynchronizeAll, D3D11_MAP_READ_WRITE, 0);
           });

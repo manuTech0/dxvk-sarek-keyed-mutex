@@ -31,7 +31,7 @@ namespace {
     if (drains != nullptr)
       drain = [drains] { drains->fetch_add(1); };
 
-    return new D3D11KeyedMutex(h, std::move(drain));
+    return new D3D11KeyedMutex(nullptr, h, std::move(drain));
   }
 
 
@@ -46,13 +46,13 @@ namespace {
     CHECK_HR(a->AcquireSync(0, 0), DXGI_ERROR_INVALID_CALL);
 
     // Another instance may not acquire while it is held.
-    CHECK_HR(b->AcquireSync(0, 0), DXGI_ERROR_WAIT_TIMEOUT);
+    CHECK_HR(b->AcquireSync(0, 0), WAIT_TIMEOUT);
 
     // Releasing publishes the next key.
     CHECK_HR(a->ReleaseSync(1), S_OK);
 
     // The released instance may not release again.
-    CHECK_HR(a->ReleaseSync(2), DXGI_ERROR_INVALID_CALL);
+    CHECK_HR(a->ReleaseSync(2), E_FAIL);
 
     // The waiter for the published key succeeds.
     CHECK_HR(b->AcquireSync(1, 0), S_OK);
@@ -67,7 +67,7 @@ namespace {
     CHECK_HR(a->AcquireSync(0, 0), S_OK);
 
     auto start = std::chrono::steady_clock::now();
-    CHECK_HR(b->AcquireSync(1, 60), DXGI_ERROR_WAIT_TIMEOUT);
+    CHECK_HR(b->AcquireSync(1, 60), WAIT_TIMEOUT);
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - start).count();
 
@@ -107,7 +107,7 @@ namespace {
     CHECK(drains.load() == 1);
 
     // An illegal release must not drain.
-    CHECK_HR(a->ReleaseSync(2), DXGI_ERROR_INVALID_CALL);
+    CHECK_HR(a->ReleaseSync(2), E_FAIL);
     CHECK(drains.load() == 1);
   }
 

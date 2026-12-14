@@ -83,7 +83,16 @@ namespace dxvk {
         s_states.erase(entry);
       }
 
-      auto state = std::make_shared<D3D11KeyedMutexState>();
+      auto state = std::shared_ptr<D3D11KeyedMutexState>(
+        new D3D11KeyedMutexState(), [id](D3D11KeyedMutexState* p) {
+          {
+            std::lock_guard<std::mutex> lock(s_stateMutex);
+            auto it = s_states.find(id);
+            if (it != s_states.end() && it->second.expired())
+              s_states.erase(it);
+          }
+          delete p;
+        });
       state->id = id;
 
       s_states.emplace(id, state);
@@ -139,9 +148,11 @@ namespace dxvk {
   }
 
   D3D11KeyedMutex::D3D11KeyedMutex(
+          ID3D11Device*           pDevice,
           HANDLE                  SharedHandle,
           DrainCallback&&         Drain)
-  : m_instanceId(++s_instanceCounter),
+  : m_device(pDevice),
+    m_instanceId(++s_instanceCounter),
     m_drain(std::move(Drain)) {
     bool created = false;
     m_state = GetState(SharedHandle, created);
@@ -219,7 +230,7 @@ namespace dxvk {
           REFGUID                 Name,
           UINT*                   pDataSize,
           void*                   pData) {
-    return DXGI_ERROR_NOT_FOUND;
+    return m_privateData.getData(Name, pDataSize, pData);
   }
 
 
@@ -227,34 +238,36 @@ namespace dxvk {
           REFGUID                 Name,
           UINT                    DataSize,
     const void*                   pData) {
-    return S_OK;
+    return m_privateData.setData(Name, DataSize, pData);
   }
 
 
   HRESULT STDMETHODCALLTYPE D3D11KeyedMutex::SetPrivateDataInterface(
           REFGUID                 Name,
     const IUnknown*               pUnknown) {
-    return S_OK;
+    return m_privateData.setInterface(Name, pUnknown);
   }
 
 
   HRESULT STDMETHODCALLTYPE D3D11KeyedMutex::GetParent(
           REFIID                  riid,
           void**                  ppParent) {
-    if (ppParent != nullptr)
-      *ppParent = nullptr;
-
-    return E_NOINTERFACE;
+    return GetDevice(riid, ppParent);
   }
 
 
   HRESULT STDMETHODCALLTYPE D3D11KeyedMutex::GetDevice(
           REFIID                  riid,
           void**                  ppDevice) {
-    if (ppDevice != nullptr)
-      *ppDevice = nullptr;
+    if (ppDevice == nullptr)
+      return E_POINTER;
 
-    return E_NOINTERFACE;
+    *ppDevice = nullptr;
+
+    if (m_device == nullptr)
+      return E_NOINTERFACE;
+
+    return m_device->QueryInterface(riid, ppDevice);
   }
 
 
@@ -317,7 +330,7 @@ namespace dxvk {
 
           TraceOp("Acquire", state->id, m_instanceId, Key,
             currentKey, held, ownerId, "TIMEOUT", elapsed);
-          return DXGI_ERROR_WAIT_TIMEOUT;
+          return HRESULT(WAIT_TIMEOUT);
         }
 
         waitMs = DWORD(timeout - elapsed);
@@ -341,17 +354,8 @@ namespace dxvk {
         return E_FAIL;
       }
 
-      if (!ok && error == ERROR_TIMEOUT && timeout != INFINITE) {
-        ULONGLONG waited = GetTickCount64() - start;
-
-        Increment(s_acquireTimeout);
-        Increment(s_waitTotalMs, waited);
-        UpdateMax(s_waitMaxMs, waited);
-
-        TraceOp("Acquire", state->id, m_instanceId, Key,
-          currentKey, held, ownerId, "TIMEOUT", waited);
-        return DXGI_ERROR_WAIT_TIMEOUT;
-      }
+      if (!ok && error == ERROR_TIMEOUT && timeout != INFINITE)
+        continue;
 
       if (!warned && GetTickCount64() - start >= 5000) {
         Logger::warn(str::format(
@@ -387,7 +391,7 @@ namespace dxvk {
       Increment(s_releaseInvalid);
       TraceOp("Release", state->id, m_instanceId, Key,
         currentKey, held, ownerId, "INVALID_CALL");
-      return DXGI_ERROR_INVALID_CALL;
+      return E_FAIL;
     }
 
     state->releasing = true;

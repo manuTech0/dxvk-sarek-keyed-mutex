@@ -2,6 +2,8 @@
 
 #include "d3d11_include.h"
 
+#include "../util/com/com_private_data.h"
+
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -34,6 +36,7 @@ namespace dxvk {
     using DrainCallback = std::function<void()>;
 
     D3D11KeyedMutex(
+            ID3D11Device*           pDevice,
             HANDLE                  SharedHandle,
             DrainCallback&&         Drain);
 
@@ -80,11 +83,15 @@ namespace dxvk {
 
     std::atomic<uint32_t> m_refCount = { 0u };
 
+    Com<ID3D11Device> m_device;
+
     std::shared_ptr<D3D11KeyedMutexState> m_state;
 
     UINT64 m_instanceId = 0;
 
     DrainCallback m_drain;
+
+    ComPrivateData m_privateData;
 
   };
 
