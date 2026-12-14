@@ -2,61 +2,47 @@
 
 #include "../util/log/log.h"
 
-#include <cstdio>
 #include <map>
 #include <mutex>
 
 namespace dxvk {
 
   struct D3D11KeyedMutexState {
-    HANDLE mutex   = NULL;
-    HANDLE event   = NULL;
-    HANDLE mapping = NULL;
-    UINT64* key    = nullptr;
+    SRWLOCK           lock = { };
+    CONDITION_VARIABLE cond = { };
+    UINT64            key = 0;
+    UINT64            id = 0;
   };
 
   namespace {
 
-    // Shared state is kept alive for the entire process lifetime.
-    // The exporting and the importing texture must see the same
-    // state even if one of them is destroyed before the other one
-    // gets created.
+    // The state is shared by every texture that refers to the same
+    // shared handle. It is held weakly by the map so that it goes
+    // away together with the last texture using it, which keeps a
+    // recycled handle from inheriting a stale key.
     std::mutex s_stateMutex;
-    std::map<UINT64, std::shared_ptr<D3D11KeyedMutexState>> s_states;
+    std::map<UINT64, std::weak_ptr<D3D11KeyedMutexState>> s_states;
 
     std::shared_ptr<D3D11KeyedMutexState> GetState(HANDLE sharedHandle) {
-      std::lock_guard<std::mutex> lock(s_stateMutex);
+      std::lock_guard<std::mutex> guard(s_stateMutex);
 
       UINT64 id = UINT64(uintptr_t(sharedHandle));
 
-      auto entry = s_states.find(id);
-      if (entry != s_states.end())
-        return entry->second;
-
-      auto state = std::make_shared<D3D11KeyedMutexState>();
-
-      wchar_t name[64];
-      swprintf(name, 64, L"Local\\dxvk-km-%016llx-mutex", (unsigned long long)id);
-      state->mutex = CreateMutexW(nullptr, FALSE, name);
-
-      swprintf(name, 64, L"Local\\dxvk-km-%016llx-event", (unsigned long long)id);
-      state->event = CreateEventW(nullptr, FALSE, FALSE, name);
-
-      swprintf(name, 64, L"Local\\dxvk-km-%016llx-memory", (unsigned long long)id);
-      state->mapping = CreateFileMappingW(
-        INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(UINT64), name);
-      BOOL existed = GetLastError() == ERROR_ALREADY_EXISTS;
-
-      if (state->mapping != NULL) {
-        state->key = static_cast<UINT64*>(MapViewOfFile(
-          state->mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(UINT64)));
-
-        if (state->key != nullptr && !existed)
-          *state->key = 0;
+      for (auto it = s_states.begin(); it != s_states.end(); ) {
+        if (it->second.expired())
+          it = s_states.erase(it);
+        else
+          ++it;
       }
 
-      if (state->mutex == NULL || state->event == NULL || state->key == nullptr)
-        Logger::warn("D3D11KeyedMutex: Failed to initialize shared state");
+      auto entry = s_states.find(id);
+      if (entry != s_states.end()) {
+        if (auto state = entry->second.lock())
+          return state;
+      }
+
+      auto state = std::make_shared<D3D11KeyedMutexState>();
+      state->id = id;
 
       s_states[id] = state;
       return state;
@@ -66,7 +52,8 @@ namespace dxvk {
 
   D3D11KeyedMutex::D3D11KeyedMutex(HANDLE SharedHandle)
   : m_state(GetState(SharedHandle)) {
-
+    Logger::debug(str::format(
+      "D3D11KeyedMutex: Created for shared handle 0x", std::hex, m_state->id));
   }
 
 
@@ -154,52 +141,70 @@ namespace dxvk {
   HRESULT STDMETHODCALLTYPE D3D11KeyedMutex::AcquireSync(
           UINT64                  Key,
           DWORD                   dwMilliseconds) {
-    if (m_state->mutex == NULL || m_state->key == nullptr)
-      return S_OK;
+    D3D11KeyedMutexState* state = m_state.get();
 
     DWORD start = GetTickCount();
+    bool warned = false;
 
     for (;;) {
-      if (WaitForSingleObject(m_state->mutex, INFINITE) != WAIT_OBJECT_0)
-        return E_FAIL;
+      AcquireSRWLockExclusive(&state->lock);
 
-      UINT64 currentKey = *m_state->key;
-      ReleaseMutex(m_state->mutex);
-
-      if (currentKey == Key)
+      if (state->key == Key) {
+        ReleaseSRWLockExclusive(&state->lock);
         return S_OK;
-
-      DWORD elapsed = GetTickCount() - start;
-      DWORD remaining = dwMilliseconds;
-
-      if (dwMilliseconds != INFINITE) {
-        if (elapsed >= dwMilliseconds)
-          return DXGI_ERROR_WAIT_TIMEOUT;
-        remaining = dwMilliseconds - elapsed;
       }
 
-      if (m_state->event != NULL
-       && WaitForSingleObject(m_state->event, remaining) == WAIT_TIMEOUT
-       && dwMilliseconds != INFINITE)
+      DWORD elapsed = GetTickCount() - start;
+      DWORD waitMs = INFINITE;
+
+      if (dwMilliseconds != INFINITE) {
+        if (elapsed >= dwMilliseconds) {
+          UINT64 currentKey = state->key;
+          ReleaseSRWLockExclusive(&state->lock);
+
+          Logger::debug(str::format(
+            "D3D11KeyedMutex: Timeout waiting for key ", Key,
+            ", current key ", currentKey,
+            " (handle 0x", std::hex, state->id, ")"));
+
+          return DXGI_ERROR_WAIT_TIMEOUT;
+        }
+
+        waitMs = dwMilliseconds - elapsed;
+      }
+
+      BOOL ok = SleepConditionVariableSRW(&state->cond, &state->lock, waitMs, 0);
+      DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+
+      UINT64 currentKey = state->key;
+      ReleaseSRWLockExclusive(&state->lock);
+
+      if (!ok && error == ERROR_TIMEOUT && dwMilliseconds != INFINITE)
         return DXGI_ERROR_WAIT_TIMEOUT;
+
+      if (!warned && GetTickCount() - start >= 5000) {
+        Logger::warn(str::format(
+          "D3D11KeyedMutex: Waiting for key ", Key,
+          ", current key ", currentKey,
+          " (handle 0x", std::hex, state->id,
+          ", ", std::dec, GetTickCount() - start, " ms)"));
+
+        warned = true;
+      }
     }
   }
 
 
   HRESULT STDMETHODCALLTYPE D3D11KeyedMutex::ReleaseSync(
           UINT64                  Key) {
-    if (m_state->mutex == NULL || m_state->key == nullptr)
-      return S_OK;
+    D3D11KeyedMutexState* state = m_state.get();
 
-    if (WaitForSingleObject(m_state->mutex, INFINITE) != WAIT_OBJECT_0)
-      return E_FAIL;
+    AcquireSRWLockExclusive(&state->lock);
 
-    *m_state->key = Key;
+    state->key = Key;
+    WakeAllConditionVariable(&state->cond);
 
-    if (m_state->event != NULL)
-      SetEvent(m_state->event);
-
-    ReleaseMutex(m_state->mutex);
+    ReleaseSRWLockExclusive(&state->lock);
     return S_OK;
   }
 

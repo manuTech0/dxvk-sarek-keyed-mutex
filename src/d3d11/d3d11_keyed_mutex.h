@@ -2,7 +2,6 @@
 
 #include "d3d11_include.h"
 
-#include <atomic>
 #include <memory>
 
 namespace dxvk {

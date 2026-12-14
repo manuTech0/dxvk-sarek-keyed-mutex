@@ -44,14 +44,18 @@ render correctly.
 `D3D11KeyedMutex` (see `src/d3d11/d3d11_keyed_mutex.{h,cpp}`) implements
 `IDXGIKeyedMutex` with Win32 primitives:
 
-- The state (current key) lives in a named file mapping, plus a named mutex
-  and a named auto-reset event.
-- The object names are derived from the numeric value of the D3D11 shared
-  handle, so the exporting texture and the importing texture (which both know
-  that handle) use the same state. This works across devices inside one
-  process, and across processes in the same session.
+- The state (current key) is shared between the exporting and the importing
+  texture through a process-wide table keyed by the numeric value of the D3D11
+  shared handle.
+- A slim reader/writer lock protects the key and a condition variable is used
+  to wait for it, so waiters for different keys are all woken on release
+  (no lost wake-ups).
 - `AcquireSync(key, timeout)` waits until the published key matches,
-  `ReleaseSync(key)` publishes the new key and wakes waiters.
+  `ReleaseSync(key)` publishes the new key and wakes every waiter.
+- The state is reference counted and freed with the last texture using it, so
+  a recycled handle always starts from key 0 again.
+- Waits longer than five seconds are logged with the wanted and the current
+  key, which makes deadlocks easy to spot in the Proton log.
 
 `D3D11CommonTexture` creates the mutex for textures with
 `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX` and exposes it through
@@ -92,12 +96,10 @@ Then set `PROTON_DXVK_SAREK=1` in the game's launch options.
 - The keyed mutex is CPU-side only. It orders the threads but does not flush or
   wait on GPU work like a real D3DKMT keyed mutex, which is sufficient when
   decoder and renderer submit to the same device.
+- The shared state is process-local: textures in different processes do not
+  share a keyed mutex.
 - `GetParent` and `GetDevice` are stubs returning `E_NOINTERFACE`.
 - Private data on the keyed mutex object is not stored.
-- Multiple waiters for different keys are woken one at a time, so a waiter can
-  miss a wake-up in exotic usage patterns.
-- State is intentionally never freed, so handle values that are reused later
-  keep their last key.
 
 ## License
 
