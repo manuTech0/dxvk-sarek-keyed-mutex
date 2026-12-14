@@ -129,8 +129,9 @@ used; it has to be run under Wine.
   mutex or a shared Vulkan fence.
 - The shared state is process-local: textures in different processes do not
   share a keyed mutex.
-- `GetParent` and `GetDevice` are stubs returning `E_NOINTERFACE`.
-- Private data on the keyed mutex object is not stored.
+- An abandoned mutex (owner destroyed while holding it) is handed to the next
+  acquirer with `WAIT_ABANDONED`; callers are expected to recreate the shared
+  resource, as documented by Microsoft.
 
 ## License
 

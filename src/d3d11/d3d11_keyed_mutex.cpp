@@ -16,6 +16,7 @@ namespace dxvk {
     UINT64            ownerId = 0;
     bool              held = false;
     bool              releasing = false;
+    bool              abandoned = false;
   };
 
   namespace {
@@ -26,6 +27,11 @@ namespace dxvk {
     // recycled handle from inheriting a stale key.
     std::mutex s_stateMutex;
     std::unordered_map<UINT64, std::weak_ptr<D3D11KeyedMutexState>> s_states;
+
+    // Abandoned states are kept alive until the next acquirer consumes the
+    // abandonment, like the kernel mutex object on Windows which outlives
+    // the interface that abandoned it.
+    std::unordered_map<UINT64, std::shared_ptr<D3D11KeyedMutexState>> s_abandoned;
 
     std::atomic<UINT64> s_instanceCounter = { 0u };
     std::atomic<UINT64> s_destroyCount = { 0u };
@@ -165,7 +171,8 @@ namespace dxvk {
 
   D3D11KeyedMutex::~D3D11KeyedMutex() {
     // If the application destroys the last reference while the mutex is
-    // still owned, release it so that waiting threads cannot block forever.
+    // still owned, abandon it like Windows does: the next acquirer gets
+    // WAIT_ABANDONED and is expected to recreate the shared resource.
     bool owned = false;
 
     AcquireSRWLockExclusive(&m_state->lock);
@@ -173,6 +180,7 @@ namespace dxvk {
       m_state->held = false;
       m_state->ownerId = 0;
       m_state->releasing = false;
+      m_state->abandoned = true;
       owned = true;
       WakeAllConditionVariable(&m_state->cond);
     }
@@ -182,7 +190,10 @@ namespace dxvk {
     ReleaseSRWLockExclusive(&m_state->lock);
 
     if (owned) {
-      Logger::warn("D3D11KeyedMutex: Destroyed while owning the mutex, released it.");
+      Logger::warn("D3D11KeyedMutex: Destroyed while owning the mutex, abandoned it.");
+
+      std::lock_guard<std::mutex> guard(s_stateMutex);
+      s_abandoned[m_state->id] = m_state;
     }
 
     TraceOp("Destroy", m_state->id, m_instanceId, 0,
@@ -287,6 +298,26 @@ namespace dxvk {
 
     for (;;) {
       AcquireSRWLockExclusive(&state->lock);
+
+      // An abandoned mutex is handed to the next acquirer regardless of
+      // the key, with WAIT_ABANDONED, like a Win32 mutex.
+      if (state->abandoned) {
+        state->abandoned = false;
+        state->held = true;
+        state->ownerId = m_instanceId;
+        UINT64 currentKey = state->key;
+        ReleaseSRWLockExclusive(&state->lock);
+
+        {
+          std::lock_guard<std::mutex> guard(s_stateMutex);
+          s_abandoned.erase(state->id);
+        }
+
+        Increment(s_acquireSuccess);
+        TraceOp("Acquire", state->id, m_instanceId, Key,
+          currentKey, true, m_instanceId, "WAIT_ABANDONED", GetTickCount64() - start);
+        return WAIT_ABANDONED;
+      }
 
       if (state->held && state->ownerId == m_instanceId) {
         UINT64 currentKey = state->key;

@@ -195,11 +195,11 @@ namespace {
     Com<D3D11KeyedMutex> a = Create(HANDLE(0x9000));
     CHECK_HR(a->AcquireSync(0, 0), S_OK);
 
-    // Destroying the owner must not leave the mutex permanently held.
+    // Destroying the owner abandons the mutex instead of leaving it held.
     a = nullptr;
 
     Com<D3D11KeyedMutex> b = Create(HANDLE(0x9000));
-    CHECK_HR(b->AcquireSync(0, 0), S_OK);
+    CHECK_HR(b->AcquireSync(0, 0), WAIT_ABANDONED);
     CHECK_HR(b->ReleaseSync(1), S_OK);
   }
 
@@ -235,6 +235,119 @@ namespace {
       t.join();
   }
 
+
+  // Tests based on the documented Microsoft IDXGIKeyedMutex semantics:
+  // https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgikeyedmutex-acquiresync
+  // https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgikeyedmutex-releasesync
+
+  void TestMsKeySemantics() {
+    // "On initial creation, the surface is unowned and any device can call
+    // AcquireSync. For an unowned device, only a key of 0 will succeed.
+    // Calling AcquireSync for any other key will stall the calling CPU thread."
+    Com<D3D11KeyedMutex> a = Create(HANDLE(0xC000));
+    CHECK_HR(a->AcquireSync(1, 0), WAIT_TIMEOUT);
+    CHECK_HR(a->AcquireSync(0, 0), S_OK);
+
+    // "A keyed mutex does not support recursive calls to AcquireSync."
+    CHECK(FAILED(a->AcquireSync(0, 0)));
+
+    // "If the surface is owned by a device when you call AcquireSync, the
+    // CPU thread ... will stall until the owning device calls ReleaseSync
+    // using the same Key."
+    Com<D3D11KeyedMutex> b = Create(HANDLE(0xC000));
+    auto start = std::chrono::steady_clock::now();
+    CHECK_HR(b->AcquireSync(0, 50), WAIT_TIMEOUT);
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - start).count();
+    CHECK(elapsed >= 40);
+
+    // "If the surface is unowned when you call AcquireSync ... it will
+    // succeed if you specify the same key that was specified when the
+    // ReleaseSync method was last called. Calling AcquireSync using any
+    // other key will cause a stall."
+    CHECK_HR(a->ReleaseSync(5), S_OK);
+    CHECK_HR(b->AcquireSync(4, 0), WAIT_TIMEOUT);
+    CHECK_HR(b->AcquireSync(5, 0), S_OK);
+    CHECK_HR(b->ReleaseSync(0), S_OK);
+  }
+
+
+  void TestMsTimeoutConstants() {
+    // "AcquireSync can also return the following DWORD constants.
+    // Therefore, you should explicitly check for these constants. If you
+    // only use the SUCCEEDED macro ... you will not catch these constants."
+    Com<D3D11KeyedMutex> a = Create(HANDLE(0xD000));
+    CHECK_HR(a->AcquireSync(0, 0), S_OK);
+
+    Com<D3D11KeyedMutex> b = Create(HANDLE(0xD000));
+    HRESULT hr = b->AcquireSync(1, 0);
+
+    CHECK(hr == HRESULT(WAIT_TIMEOUT));
+    CHECK(SUCCEEDED(hr));
+    CHECK(hr != DXGI_ERROR_WAIT_TIMEOUT);
+
+    CHECK_HR(a->ReleaseSync(1), S_OK);
+  }
+
+
+  void TestMsReleaseWithoutOwnership() {
+    // "If the device attempted to release a keyed mutex that is not valid
+    // or owned by the device, ReleaseSync returns E_FAIL."
+    Com<D3D11KeyedMutex> a = Create(HANDLE(0xE000));
+    CHECK_HR(a->ReleaseSync(1), E_FAIL);
+  }
+
+
+  void TestMsMultipleWaitersSameKey() {
+    // "When the owning device calls ReleaseSync with a particular key, and
+    // more than one device is waiting after calling AcquireSync using the
+    // same key, any one of the waiting devices could be woken up first.
+    // The order in which devices are woken up is undefined."
+    Com<D3D11KeyedMutex> owner = Create(HANDLE(0xF000));
+    CHECK_HR(owner->AcquireSync(0, 0), S_OK);
+
+    const int threadCount = 2;
+    std::atomic<int> acquired = { 0 };
+    std::vector<std::thread> threads;
+
+    for (int i = 0; i < threadCount; i++) {
+      threads.emplace_back([&] {
+        Com<D3D11KeyedMutex> m = Create(HANDLE(0xF000));
+
+        if (m->AcquireSync(1, 5000) == S_OK) {
+          acquired++;
+          Sleep(20);
+          m->ReleaseSync(1);
+        }
+      });
+    }
+
+    Sleep(50);
+    CHECK(acquired.load() == 0);
+
+    CHECK_HR(owner->ReleaseSync(1), S_OK);
+
+    for (auto& t : threads)
+      t.join();
+
+    CHECK(acquired.load() == threadCount);
+  }
+
+
+  void TestMsAbandoned() {
+    // "WAIT_ABANDONED - The shared surface and keyed mutex are no longer
+    // in a consistent state. If AcquireSync returns this value, you
+    // should release and recreate both the keyed mutex and the shared
+    // surface."
+    Com<D3D11KeyedMutex> owner = Create(HANDLE(0x11000));
+    CHECK_HR(owner->AcquireSync(0, 0), S_OK);
+    owner = nullptr;
+
+    Com<D3D11KeyedMutex> next = Create(HANDLE(0x11000));
+    CHECK_HR(next->AcquireSync(0, 0), WAIT_ABANDONED);
+    CHECK_HR(next->ReleaseSync(1), S_OK);
+  }
+
 }
 
 int main() {
@@ -248,6 +361,11 @@ int main() {
   TestDestroyWhileOwned();
   TestSameInstanceThreads();
   TestConcurrentStateLifetime();
+  TestMsKeySemantics();
+  TestMsTimeoutConstants();
+  TestMsReleaseWithoutOwnership();
+  TestMsMultipleWaitersSameKey();
+  TestMsAbandoned();
 
   std::printf("%s (%d failures)\n", g_failures ? "FAILED" : "PASSED", g_failures);
   return g_failures ? 1 : 0;
