@@ -12,7 +12,3 @@
 # Editor and OS files
 *.swp
 .DS_Store
-
-# Vendored build dependencies (upstream git submodules)
-/include/vulkan/
-/include/spirv/

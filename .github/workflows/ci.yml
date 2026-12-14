@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LLVM_MINGW_VERSION: "20261202"
+  LLVM_MINGW_URL: "https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-msvcrt-ubuntu-22.04-x86_64.tar.xz"
+
+jobs:
+  build:
+    name: Build and test (x86_64)
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v6
+      with:
+        submodules: recursive
+        fetch-depth: 0
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          meson ninja-build glslang-tools curl ca-certificates
+        sudo apt-get install -y --no-install-recommends wine64 \
+          || sudo apt-get install -y --no-install-recommends wine
+
+    - name: Cache LLVM-MinGW
+      id: cache-llvm-mingw
+      uses: actions/cache@v4
+      with:
+        path: llvm-mingw
+        key: llvm-mingw-${{ env.LLVM_MINGW_VERSION }}-msvcrt-x86_64
+
+    - name: Set up LLVM-MinGW
+      run: |
+        if [ ! -d llvm-mingw ]; then
+          curl -L -o llvm-mingw.tar.xz "$LLVM_MINGW_URL"
+          mkdir -p llvm-mingw
+          tar -xf llvm-mingw.tar.xz -C llvm-mingw --strip-components=1
+        fi
+        echo "$PWD/llvm-mingw/bin" >> $GITHUB_PATH
+
+    - name: Configure
+      run: |
+        meson setup build \
+          --cross-file=build-win64-llvm.txt \
+          --buildtype=release \
+          -Db_lto=true \
+          -Denable_ddraw=false \
+          -Denable_d3d8=false \
+          -Denable_d3d9=false
+
+    - name: Build
+      run: ninja -C build
+
+    - name: Run keyed mutex tests
+      run: |
+        export WINEPREFIX="$RUNNER_TEMP/wineprefix"
+        export WINEDEBUG=-all
+        wine build/src/tests/keyed_mutex_test.exe
+
+    - name: Upload DLLs
+      uses: actions/upload-artifact@v7
+      with:
+        name: dxvk-sarek-keyed-mutex-x86_64
+        path: |
+          build/src/d3d11/d3d11.dll
+          build/src/dxgi/dxgi.dll
+        if-no-files-found: error
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+    - name: Download DLLs
+      uses: actions/download-artifact@v5
+      with:
+        name: dxvk-sarek-keyed-mutex-x86_64
+        path: dxvk-sarek-keyed-mutex-x86_64
+
+    - name: Publish release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: dxvk-sarek-keyed-mutex-x86_64/*.dll
