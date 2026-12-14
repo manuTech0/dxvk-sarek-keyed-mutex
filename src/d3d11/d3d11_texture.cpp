@@ -1,3 +1,4 @@
+#include "d3d11_context_imm.h"
 #include "d3d11_device.h"
 #include "d3d11_gdi.h"
 #include "d3d11_texture.h"
@@ -245,16 +246,30 @@ namespace dxvk {
 
 
   Com<D3D11KeyedMutex> D3D11CommonTexture::GetKeyedMutex() {
-    if (m_keyedMutex == nullptr
-     && (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) {
-      HANDLE sharedHandle = m_sharedHandle;
+    std::call_once(m_keyedMutexOnce, [this] {
+      if (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) {
+        HANDLE sharedHandle = m_sharedHandle;
 
-      if (sharedHandle == INVALID_HANDLE_VALUE && m_image != nullptr)
-        sharedHandle = m_image->sharedHandle();
+        if (sharedHandle == INVALID_HANDLE_VALUE && m_image != nullptr)
+          sharedHandle = m_image->sharedHandle();
 
-      if (sharedHandle != INVALID_HANDLE_VALUE)
-        m_keyedMutex = new D3D11KeyedMutex(sharedHandle, m_device, m_image);
-    }
+        if (sharedHandle != INVALID_HANDLE_VALUE) {
+          Com<D3D11Device> device = m_device;
+          Rc<DxvkImage> image = m_image;
+
+          m_keyedMutex = new D3D11KeyedMutex(sharedHandle, [device, image] {
+            D3D11ImmediateContext* context = device->GetContext();
+
+            if (context == nullptr)
+              return;
+
+            D3D10DeviceLock lock = context->LockContext();
+            context->WaitForResource(
+              image, DxvkCsThread::SynchronizeAll, D3D11_MAP_READ_WRITE, 0);
+          });
+        }
+      }
+    });
 
     return m_keyedMutex;
   }

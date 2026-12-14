@@ -104,6 +104,24 @@ Then set `PROTON_DXVK_SAREK=1` in the game's launch options.
 - Waits longer than five seconds are always logged as a warning with the
   wanted and the current key, which makes deadlocks easy to spot.
 
+## Tests
+
+`src/tests/keyed_mutex_test.cpp` is a CPU-only concurrency test for the keyed
+mutex state machine: initial key, ownership, double acquire, illegal release,
+zero/finite/infinite timeouts, blocking handoff, lost wake-ups, handle reuse,
+destruction while owned, concurrent state lookup and the drain callback. It
+is built together with the DLLs and can be run under Wine:
+
+```sh
+meson setup build --cross-file=build-win64-llvm.txt --buildtype=release \
+  -Db_lto=true -Denable_ddraw=false -Denable_d3d8=false -Denable_d3d9=false
+ninja -C build
+wine build/src/tests/keyed_mutex_test.exe
+```
+
+The test binary is a Windows executable, so the meson test harness is not
+used; it has to be run under Wine.
+
 ## Limitations
 
 - The keyed mutex is CPU-side only. It orders the threads and drains the

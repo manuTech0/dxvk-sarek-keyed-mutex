@@ -19,6 +19,10 @@ if get_option('enable_d3d11')
   subdir('d3d11')
 endif
 
+if get_option('enable_d3d11')
+  subdir('tests')
+endif
+
 if get_option('enable_d3d10')
   if not get_option('enable_d3d11')
     error('D3D11 is required for D3D10.')

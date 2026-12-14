@@ -10,6 +10,8 @@
 #include "d3d11_keyed_mutex.h"
 #include "d3d11_resource.h"
 
+#include <mutex>
+
 namespace dxvk {
   
   class D3D11Device;
@@ -406,6 +408,7 @@ namespace dxvk {
     
     Rc<DxvkImage>                 m_image;
     HANDLE                        m_sharedHandle = INVALID_HANDLE_VALUE;
+    std::once_flag                m_keyedMutexOnce;
     Com<D3D11KeyedMutex>          m_keyedMutex;
     std::vector<MappedBuffer>     m_buffers;
     std::vector<MappedInfo>       m_mapInfo;

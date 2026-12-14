@@ -2,14 +2,12 @@
 
 #include "d3d11_include.h"
 
-#include "../dxvk/dxvk_device.h"
-
 #include <atomic>
+#include <functional>
 #include <memory>
 
 namespace dxvk {
 
-  class D3D11Device;
   struct D3D11KeyedMutexState;
 
   /**
@@ -19,15 +17,25 @@ namespace dxvk {
    * Win32 synchronization primitives. The state is shared between
    * the exporting and the importing texture, which are identified
    * by the numeric value of the D3D11 shared handle.
+   *
+   * The optional drain callback is invoked before a key is
+   * published on release; it is used to wait for GPU work using
+   * the shared resource. It must not call back into the mutex.
+   *
+   * Lock order:
+   *   - s_stateMutex (state map) is only held inside GetState.
+   *   - state->lock is never held while taking s_stateMutex.
+   *   - state->lock is never held while running the drain callback.
    */
   class D3D11KeyedMutex final : public IDXGIKeyedMutex {
 
   public:
 
+    using DrainCallback = std::function<void()>;
+
     D3D11KeyedMutex(
             HANDLE                  SharedHandle,
-            D3D11Device*            pDevice,
-            Rc<DxvkImage>           pImage);
+            DrainCallback&&         Drain);
 
     ~D3D11KeyedMutex();
 
@@ -76,11 +84,7 @@ namespace dxvk {
 
     UINT64 m_instanceId = 0;
 
-    std::atomic<bool> m_owned = { false };
-
-    D3D11Device* m_device = nullptr;
-
-    Rc<DxvkImage> m_image;
+    DrainCallback m_drain;
 
   };
 
