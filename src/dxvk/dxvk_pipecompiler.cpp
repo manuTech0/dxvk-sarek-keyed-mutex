@@ -149,20 +149,17 @@ namespace dxvk {
 
     std::lock_guard<std::mutex> lock(m_mutex);
 
-    switch (queue.size() >= DYASYNC_QUEUE_CAPACITY) {
-      case true:  return false;
-      case false: queue.push_back(std::move(entry)); return true;
-    }
+    if (queue.size() >= DYASYNC_QUEUE_CAPACITY)
+      return false;
 
-    return false;
+    queue.push_back(std::move(entry));
+    return true;
   }
 
 
   void DxvkPipelineCompiler::notifyIfPushed(bool pushed) {
-    switch (pushed) {
-      case true:  m_cond.notify_one(); break;
-      case false: break;
-    }
+    if (pushed)
+      m_cond.notify_one();
   }
 
 
@@ -191,18 +188,14 @@ namespace dxvk {
 
 
   void DxvkPipelineCompiler::compileAndCache(const DxvkPipelineEntry& entry) {
-    switch (entry.pipeline->compilePipeline(entry.state, entry.renderPass)) {
-      case true:  entry.pipeline->writePipelineStateToCache(entry.state, entry.renderPass->format()); break;
-      case false: break;
-    }
+    if (entry.pipeline->compilePipeline(entry.state, entry.renderPass))
+      entry.pipeline->writePipelineStateToCache(entry.state, entry.renderPass->format());
   }
 
 
   void DxvkPipelineCompiler::processEntry(const DxvkPipelineEntry& entry) {
-    switch (entry_is_valid(entry)) {
-      case true:  this->compileAndCache(entry); break;
-      case false: break;
-    }
+    if (entry_is_valid(entry))
+      this->compileAndCache(entry);
   }
 
 

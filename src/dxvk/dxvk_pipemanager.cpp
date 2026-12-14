@@ -111,10 +111,8 @@ namespace dxvk {
 
   void DxvkPipelineManager::registerShader(
           const Rc<DxvkShader>& shader) {
-    switch (m_stateCache != nullptr) {
-      case true:  m_stateCache->registerShader(shader); break;
-      case false: break;
-    }
+    if (m_stateCache != nullptr)
+      m_stateCache->registerShader(shader);
   }
 
 
@@ -133,10 +131,8 @@ namespace dxvk {
 
 
   void DxvkPipelineManager::stopWorkerThreads() const {
-    switch (m_stateCache != nullptr) {
-      case true:  m_stateCache->stopWorkerThreads(); break;
-      case false: break;
-    }
+    if (m_stateCache != nullptr)
+      m_stateCache->stopWorkerThreads();
   }
 
 }

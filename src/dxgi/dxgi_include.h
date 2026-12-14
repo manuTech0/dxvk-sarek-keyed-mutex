@@ -6,7 +6,9 @@
 #elif defined(_MSC_VER)
   #define DLLEXPORT
 #else
-  #define DLLEXPORT __declspec(dllexport)
+  // The entry points are exported through the .def files, so adding the
+  // dllexport attribute on a redeclaration is redundant and warned about.
+  #define DLLEXPORT
 #endif
 
 #include "../util/com/com_guid.h"

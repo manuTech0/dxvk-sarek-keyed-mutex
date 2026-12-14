@@ -125,10 +125,8 @@ namespace dxvk {
     auto wakeTime = predict_wake_time(m_mode, m_lastFrameStart,
       m_avgFrameDurationUs.load(), m_lowLatencyOffsetUs);
 
-    switch (wakeTime.has_value()) {
-      case true:  std::this_thread::sleep_until(*wakeTime); break;
-      case false:                                           break;
-    }
+    if (wakeTime.has_value())
+      std::this_thread::sleep_until(*wakeTime);
 
     m_lastFrameStart = high_resolution_clock::now();
   }
