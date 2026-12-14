@@ -114,6 +114,12 @@ namespace dxvk {
 
     void SynchronizeCsThread(
             uint64_t                          SequenceNumber);
+
+    bool WaitForResource(
+      const Rc<DxvkResource>&                 Resource,
+            uint64_t                          SequenceNumber,
+            D3D11_MAP                         MapType,
+            UINT                              MapFlags);
     
   private:
     
@@ -162,12 +168,6 @@ namespace dxvk {
             UINT                          CopyFlags);
 
     void SynchronizeDevice();
-    
-    bool WaitForResource(
-      const Rc<DxvkResource>&                 Resource,
-            uint64_t                          SequenceNumber,
-            D3D11_MAP                         MapType,
-            UINT                              MapFlags);
     
     void EmitCsChunk(DxvkCsChunkRef&& chunk);
 

@@ -2,10 +2,14 @@
 
 #include "d3d11_include.h"
 
+#include "../dxvk/dxvk_device.h"
+
+#include <atomic>
 #include <memory>
 
 namespace dxvk {
 
+  class D3D11Device;
   struct D3D11KeyedMutexState;
 
   /**
@@ -20,7 +24,10 @@ namespace dxvk {
 
   public:
 
-    D3D11KeyedMutex(HANDLE SharedHandle);
+    D3D11KeyedMutex(
+            HANDLE                  SharedHandle,
+            D3D11Device*            pDevice,
+            Rc<DxvkImage>           pImage);
 
     ~D3D11KeyedMutex();
 
@@ -66,6 +73,14 @@ namespace dxvk {
     std::atomic<uint32_t> m_refCount = { 0u };
 
     std::shared_ptr<D3D11KeyedMutexState> m_state;
+
+    UINT64 m_instanceId = 0;
+
+    std::atomic<bool> m_owned = { false };
+
+    D3D11Device* m_device = nullptr;
+
+    Rc<DxvkImage> m_image;
 
   };
 

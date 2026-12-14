@@ -1,7 +1,11 @@
 #include "d3d11_keyed_mutex.h"
 
+#include "d3d11_context_imm.h"
+#include "d3d11_device.h"
+
 #include "../util/log/log.h"
 
+#include <cstdlib>
 #include <mutex>
 #include <unordered_map>
 
@@ -12,6 +16,8 @@ namespace dxvk {
     CONDITION_VARIABLE cond = { };
     UINT64            key = 0;
     UINT64            id = 0;
+    UINT64            ownerId = 0;
+    bool              held = false;
   };
 
   namespace {
@@ -22,6 +28,8 @@ namespace dxvk {
     // recycled handle from inheriting a stale key.
     std::mutex s_stateMutex;
     std::unordered_map<UINT64, std::weak_ptr<D3D11KeyedMutexState>> s_states;
+
+    std::atomic<UINT64> s_instanceCounter = { 0u };
 
     std::shared_ptr<D3D11KeyedMutexState> GetState(HANDLE sharedHandle) {
       std::lock_guard<std::mutex> guard(s_stateMutex);
@@ -43,12 +51,46 @@ namespace dxvk {
       return state;
     }
 
+    bool TraceEnabled() {
+      static const bool enabled = std::getenv("DXVK_KEYED_MUTEX_LOG") != nullptr;
+      return enabled;
+    }
+
+    void TraceOp(
+      const char*                 op,
+            UINT64                id,
+            UINT64                instance,
+            UINT64                key,
+            UINT64                current,
+            bool                  held,
+            UINT64                owner,
+      const char*                 result) {
+      if (!TraceEnabled())
+        return;
+
+      Logger::info(str::format(
+        "D3D11KeyedMutex: ", op,
+        " handle 0x", std::hex, id, std::dec,
+        " instance ", instance,
+        " key ", key,
+        " current ", current,
+        " held ", held ? 1 : 0,
+        " owner ", owner,
+        " -> ", result));
+    }
+
   }
 
-  D3D11KeyedMutex::D3D11KeyedMutex(HANDLE SharedHandle)
-  : m_state(GetState(SharedHandle)) {
-    Logger::debug(str::format(
-      "D3D11KeyedMutex: Created for shared handle 0x", std::hex, m_state->id));
+  D3D11KeyedMutex::D3D11KeyedMutex(
+          HANDLE                  SharedHandle,
+          D3D11Device*            pDevice,
+          Rc<DxvkImage>           pImage)
+  : m_state(GetState(SharedHandle)),
+    m_instanceId(++s_instanceCounter),
+    m_device(pDevice),
+    m_image(std::move(pImage)) {
+    TraceOp("Create", m_state->id, m_instanceId, 0,
+      m_state->key, m_state->held, m_state->ownerId, "OK");
   }
 
 
@@ -138,51 +180,65 @@ namespace dxvk {
           DWORD                   dwMilliseconds) {
     D3D11KeyedMutexState* state = m_state.get();
 
-    DWORD start = GetTickCount();
+    if (m_owned.load(std::memory_order_acquire)) {
+      TraceOp("Acquire", state->id, m_instanceId, Key,
+        state->key, state->held, state->ownerId, "INVALID_CALL");
+      return DXGI_ERROR_INVALID_CALL;
+    }
+
+    ULONGLONG start = GetTickCount64();
     bool warned = false;
 
     for (;;) {
       AcquireSRWLockExclusive(&state->lock);
 
-      if (state->key == Key) {
+      if (!state->held && state->key == Key) {
+        state->held = true;
+        state->ownerId = m_instanceId;
         ReleaseSRWLockExclusive(&state->lock);
+
+        m_owned.store(true, std::memory_order_release);
+        TraceOp("Acquire", state->id, m_instanceId, Key,
+          Key, true, m_instanceId, "S_OK");
         return S_OK;
       }
 
-      DWORD elapsed = GetTickCount() - start;
+      UINT64 currentKey = state->key;
+      bool held = state->held;
+      UINT64 ownerId = state->ownerId;
+
+      ULONGLONG elapsed = GetTickCount64() - start;
       DWORD waitMs = INFINITE;
 
       if (dwMilliseconds != INFINITE) {
         if (elapsed >= dwMilliseconds) {
-          UINT64 currentKey = state->key;
           ReleaseSRWLockExclusive(&state->lock);
 
-          Logger::debug(str::format(
-            "D3D11KeyedMutex: Timeout waiting for key ", Key,
-            ", current key ", currentKey,
-            " (handle 0x", std::hex, state->id, ")"));
-
+          TraceOp("Acquire", state->id, m_instanceId, Key,
+            currentKey, held, ownerId, "TIMEOUT");
           return DXGI_ERROR_WAIT_TIMEOUT;
         }
 
-        waitMs = dwMilliseconds - elapsed;
+        waitMs = DWORD(dwMilliseconds - elapsed);
       }
 
       BOOL ok = SleepConditionVariableSRW(&state->cond, &state->lock, waitMs, 0);
       DWORD error = ok ? ERROR_SUCCESS : GetLastError();
 
-      UINT64 currentKey = state->key;
       ReleaseSRWLockExclusive(&state->lock);
 
-      if (!ok && error == ERROR_TIMEOUT && dwMilliseconds != INFINITE)
+      if (!ok && error == ERROR_TIMEOUT && dwMilliseconds != INFINITE) {
+        TraceOp("Acquire", state->id, m_instanceId, Key,
+          currentKey, held, ownerId, "TIMEOUT");
         return DXGI_ERROR_WAIT_TIMEOUT;
+      }
 
-      if (!warned && GetTickCount() - start >= 5000) {
+      if (!warned && GetTickCount64() - start >= 5000) {
         Logger::warn(str::format(
           "D3D11KeyedMutex: Waiting for key ", Key,
           ", current key ", currentKey,
           " (handle 0x", std::hex, state->id,
-          ", ", std::dec, GetTickCount() - start, " ms)"));
+          ", ", std::dec, GetTickCount64() - start, " ms)"));
 
         warned = true;
       }
@@ -194,12 +250,43 @@ namespace dxvk {
           UINT64                  Key) {
     D3D11KeyedMutexState* state = m_state.get();
 
+    if (!m_owned.load(std::memory_order_acquire)) {
+      TraceOp("Release", state->id, m_instanceId, Key,
+        state->key, state->held, state->ownerId, "INVALID_CALL");
+      return DXGI_ERROR_INVALID_CALL;
+    }
+
+    // Make sure that all GPU work using the shared resource is submitted
+    // and completed before the texture is handed to the next owner, just
+    // like a real keyed mutex would do.
+    if (m_device != nullptr && m_image != nullptr) {
+      D3D11ImmediateContext* context = m_device->GetContext();
+
+      if (context != nullptr) {
+        TraceOp("Drain", state->id, m_instanceId, Key,
+          state->key, state->held, state->ownerId, "Begin");
+
+        D3D10DeviceLock lock = context->LockContext();
+        context->WaitForResource(
+          m_image, DxvkCsThread::SynchronizeAll, D3D11_MAP_READ_WRITE, 0);
+
+        TraceOp("Drain", state->id, m_instanceId, Key,
+          state->key, state->held, state->ownerId, "End");
+      }
+    }
+
     AcquireSRWLockExclusive(&state->lock);
 
     state->key = Key;
+    state->held = false;
+    state->ownerId = 0;
     WakeAllConditionVariable(&state->cond);
 
     ReleaseSRWLockExclusive(&state->lock);
+
+    m_owned.store(false, std::memory_order_release);
+    TraceOp("Release", state->id, m_instanceId, Key,
+      Key, false, 0, "S_OK");
     return S_OK;
   }
 

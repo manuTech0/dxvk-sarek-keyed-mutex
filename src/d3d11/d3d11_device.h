@@ -420,6 +420,14 @@ namespace dxvk {
     D3D10Device* GetD3D10Interface() const {
       return m_d3d10Device;
     }
+
+    /**
+     * \brief Retrieves the immediate context
+     * \returns Immediate context
+     */
+    D3D11ImmediateContext* GetContext() {
+      return m_context.ptr();
+    }
     
     static bool CheckFeatureLevelSupport(
       const Rc<DxvkInstance>& instance,

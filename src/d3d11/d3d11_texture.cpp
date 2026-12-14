@@ -253,7 +253,7 @@ namespace dxvk {
         sharedHandle = m_image->sharedHandle();
 
       if (sharedHandle != INVALID_HANDLE_VALUE)
-        m_keyedMutex = new D3D11KeyedMutex(sharedHandle);
+        m_keyedMutex = new D3D11KeyedMutex(sharedHandle, m_device, m_image);
     }
 
     return m_keyedMutex;

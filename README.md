@@ -50,8 +50,13 @@ render correctly.
 - A slim reader/writer lock protects the key and a condition variable is used
   to wait for it, so waiters for different keys are all woken on release
   (no lost wake-ups).
-- `AcquireSync(key, timeout)` waits until the published key matches,
-  `ReleaseSync(key)` publishes the new key and wakes every waiter.
+- `AcquireSync(key, timeout)` waits until the published key matches and the
+  mutex is not held, then takes ownership; a second acquire by the same
+  object returns `DXGI_ERROR_INVALID_CALL`, matching Windows behaviour.
+  `ReleaseSync(key)` publishes the new key, drops ownership and wakes every
+  waiter. Before releasing, the immediate context is drained for the shared
+  image so the next owner cannot read the texture before the GPU finished
+  writing it.
 - The state is reference counted and freed with the last texture using it, so
   a recycled handle always starts from key 0 again.
 - Waits longer than five seconds are logged with the wanted and the current
@@ -91,11 +96,19 @@ your own build) into:
 
 Then set `PROTON_DXVK_SAREK=1` in the game's launch options.
 
+## Debugging
+
+- `DXVK_KEYED_MUTEX_LOG=1` logs every keyed mutex create, acquire and release
+  with the shared handle, instance, wanted and current key, ownership and
+  result. Use it together with `PROTON_LOG=1`.
+- Waits longer than five seconds are always logged as a warning with the
+  wanted and the current key, which makes deadlocks easy to spot.
+
 ## Limitations
 
-- The keyed mutex is CPU-side only. It orders the threads but does not flush or
-  wait on GPU work like a real D3DKMT keyed mutex, which is sufficient when
-  decoder and renderer submit to the same device.
+- The keyed mutex is CPU-side only. It orders the threads and drains the
+  immediate context before a release, but it does not use a real D3DKMT keyed
+  mutex or a shared Vulkan fence.
 - The shared state is process-local: textures in different processes do not
   share a keyed mutex.
 - `GetParent` and `GetDevice` are stubs returning `E_NOINTERFACE`.
