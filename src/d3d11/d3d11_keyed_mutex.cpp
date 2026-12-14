@@ -31,15 +31,30 @@ namespace dxvk {
 
     std::atomic<UINT64> s_instanceCounter = { 0u };
 
-    std::shared_ptr<D3D11KeyedMutexState> GetState(HANDLE sharedHandle) {
+    bool TraceEnabled() {
+      static const bool enabled = std::getenv("DXVK_KEYED_MUTEX_LOG") != nullptr;
+      return enabled;
+    }
+
+    DWORD GetMaxWait() {
+      static const DWORD maxWait = [] {
+        const char* env = std::getenv("DXVK_KEYED_MUTEX_MAX_WAIT_MS");
+        return env != nullptr ? DWORD(strtoul(env, nullptr, 0)) : 0u;
+      }();
+      return maxWait;
+    }
+
+    std::shared_ptr<D3D11KeyedMutexState> GetState(HANDLE sharedHandle, bool& created) {
       std::lock_guard<std::mutex> guard(s_stateMutex);
 
       UINT64 id = UINT64(uintptr_t(sharedHandle));
 
       auto entry = s_states.find(id);
       if (entry != s_states.end()) {
-        if (auto state = entry->second.lock())
+        if (auto state = entry->second.lock()) {
+          created = false;
           return state;
+        }
 
         s_states.erase(entry);
       }
@@ -48,12 +63,8 @@ namespace dxvk {
       state->id = id;
 
       s_states.emplace(id, state);
+      created = true;
       return state;
-    }
-
-    bool TraceEnabled() {
-      static const bool enabled = std::getenv("DXVK_KEYED_MUTEX_LOG") != nullptr;
-      return enabled;
     }
 
     void TraceOp(
@@ -64,19 +75,40 @@ namespace dxvk {
             UINT64                current,
             bool                  held,
             UINT64                owner,
-      const char*                 result) {
+      const char*                 result,
+            ULONGLONG             elapsed = 0) {
       if (!TraceEnabled())
         return;
 
       Logger::info(str::format(
         "D3D11KeyedMutex: ", op,
+        " tid ", GetCurrentThreadId(),
         " handle 0x", std::hex, id, std::dec,
         " instance ", instance,
         " key ", key,
         " current ", current,
         " held ", held ? 1 : 0,
         " owner ", owner,
+        " elapsed ", elapsed,
         " -> ", result));
+    }
+
+    void TraceTexture(
+            UINT64                id,
+            UINT64                instance,
+      const DxvkImageCreateInfo&  info,
+            bool                  created) {
+      if (!TraceEnabled())
+        return;
+
+      Logger::info(str::format(
+        "D3D11KeyedMutex: Texture",
+        " tid ", GetCurrentThreadId(),
+        " handle 0x", std::hex, id, std::dec,
+        " instance ", instance,
+        " extent ", info.extent.width, "x", info.extent.height,
+        " format ", uint32_t(info.format),
+        " state ", created ? "new" : "shared"));
     }
 
   }
@@ -85,17 +117,22 @@ namespace dxvk {
           HANDLE                  SharedHandle,
           D3D11Device*            pDevice,
           Rc<DxvkImage>           pImage)
-  : m_state(GetState(SharedHandle)),
-    m_instanceId(++s_instanceCounter),
+  : m_instanceId(++s_instanceCounter),
     m_device(pDevice),
     m_image(std::move(pImage)) {
+    bool created = false;
+    m_state = GetState(SharedHandle, created);
+
+    TraceTexture(m_state->id, m_instanceId, m_image->info(), created);
     TraceOp("Create", m_state->id, m_instanceId, 0,
       m_state->key, m_state->held, m_state->ownerId, "OK");
   }
 
 
   D3D11KeyedMutex::~D3D11KeyedMutex() {
-
+    TraceOp("Destroy", m_state->id, m_instanceId, 0,
+      m_state->key, m_state->held, m_state->ownerId,
+      m_owned.load(std::memory_order_acquire) ? "OWNED" : "OK");
   }
 
 
@@ -186,6 +223,12 @@ namespace dxvk {
       return DXGI_ERROR_INVALID_CALL;
     }
 
+    DWORD maxWait = GetMaxWait();
+    DWORD timeout = dwMilliseconds;
+
+    if (maxWait != 0 && (timeout == INFINITE || timeout > maxWait))
+      timeout = maxWait;
+
     ULONGLONG start = GetTickCount64();
     bool warned = false;
 
@@ -199,7 +242,7 @@ namespace dxvk {
 
         m_owned.store(true, std::memory_order_release);
         TraceOp("Acquire", state->id, m_instanceId, Key,
-          Key, true, m_instanceId, "S_OK");
+          Key, true, m_instanceId, "S_OK", GetTickCount64() - start);
         return S_OK;
       }
 
@@ -210,16 +253,16 @@ namespace dxvk {
       ULONGLONG elapsed = GetTickCount64() - start;
       DWORD waitMs = INFINITE;
 
-      if (dwMilliseconds != INFINITE) {
-        if (elapsed >= dwMilliseconds) {
+      if (timeout != INFINITE) {
+        if (elapsed >= timeout) {
           ReleaseSRWLockExclusive(&state->lock);
 
           TraceOp("Acquire", state->id, m_instanceId, Key,
-            currentKey, held, ownerId, "TIMEOUT");
+            currentKey, held, ownerId, "TIMEOUT", elapsed);
           return DXGI_ERROR_WAIT_TIMEOUT;
         }
 
-        waitMs = DWORD(dwMilliseconds - elapsed);
+        waitMs = DWORD(timeout - elapsed);
       }
 
       BOOL ok = SleepConditionVariableSRW(&state->cond, &state->lock, waitMs, 0);
@@ -227,9 +270,9 @@ namespace dxvk {
 
       ReleaseSRWLockExclusive(&state->lock);
 
-      if (!ok && error == ERROR_TIMEOUT && dwMilliseconds != INFINITE) {
+      if (!ok && error == ERROR_TIMEOUT && timeout != INFINITE) {
         TraceOp("Acquire", state->id, m_instanceId, Key,
-          currentKey, held, ownerId, "TIMEOUT");
+          currentKey, held, ownerId, "TIMEOUT", GetTickCount64() - start);
         return DXGI_ERROR_WAIT_TIMEOUT;
       }
 
@@ -256,6 +299,8 @@ namespace dxvk {
       return DXGI_ERROR_INVALID_CALL;
     }
 
+    ULONGLONG start = GetTickCount64();
+
     // Make sure that all GPU work using the shared resource is submitted
     // and completed before the texture is handed to the next owner, just
     // like a real keyed mutex would do.
@@ -271,7 +316,7 @@ namespace dxvk {
           m_image, DxvkCsThread::SynchronizeAll, D3D11_MAP_READ_WRITE, 0);
 
         TraceOp("Drain", state->id, m_instanceId, Key,
-          state->key, state->held, state->ownerId, "End");
+          state->key, state->held, state->ownerId, "End", GetTickCount64() - start);
       }
     }
 
@@ -286,7 +331,7 @@ namespace dxvk {
 
     m_owned.store(false, std::memory_order_release);
     TraceOp("Release", state->id, m_instanceId, Key,
-      Key, false, 0, "S_OK");
+      Key, false, 0, "S_OK", GetTickCount64() - start);
     return S_OK;
   }
 
