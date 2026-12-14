@@ -65,7 +65,15 @@ jobs:
       run: |
         export WINEPREFIX="$RUNNER_TEMP/wineprefix"
         export WINEDEBUG=-all
-        wine build/src/tests/keyed_mutex_test.exe
+        if command -v wine64 >/dev/null 2>&1; then
+          WINE=wine64
+        elif command -v wine >/dev/null 2>&1; then
+          WINE=wine
+        else
+          echo "wine not found" >&2
+          exit 1
+        fi
+        "$WINE" build/src/tests/keyed_mutex_test.exe
 
     - name: Upload DLLs
       uses: actions/upload-artifact@v7
