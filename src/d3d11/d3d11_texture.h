@@ -196,12 +196,11 @@ namespace dxvk {
      *
      * Returns the keyed mutex object for shared textures
      * that were created with the keyed mutex flag, or
-     * \c nullptr otherwise.
+     * \c nullptr otherwise. The object is created lazily
+     * on the first request to keep resource usage low.
      * \returns Keyed mutex object
      */
-    Com<D3D11KeyedMutex> GetKeyedMutex() const {
-      return m_keyedMutex;
-    }
+    Com<D3D11KeyedMutex> GetKeyedMutex();
     
     /**
      * \brief Mapped subresource buffer
@@ -406,6 +405,7 @@ namespace dxvk {
     VkFormat                      m_packedFormat;
     
     Rc<DxvkImage>                 m_image;
+    HANDLE                        m_sharedHandle = INVALID_HANDLE_VALUE;
     Com<D3D11KeyedMutex>          m_keyedMutex;
     std::vector<MappedBuffer>     m_buffers;
     std::vector<MappedInfo>       m_mapInfo;

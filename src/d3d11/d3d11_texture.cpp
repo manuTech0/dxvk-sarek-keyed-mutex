@@ -233,19 +233,30 @@ namespace dxvk {
     if (imageInfo.sharing.mode == DxvkSharedHandleMode::Export)
       ExportImageInfo();
 
-    if (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) {
-      HANDLE sharedHandle = imageInfo.sharing.mode == DxvkSharedHandleMode::Import
-        ? hSharedHandle
-        : m_image->sharedHandle();
-
-      if (sharedHandle != INVALID_HANDLE_VALUE)
-        m_keyedMutex = new D3D11KeyedMutex(sharedHandle);
-    }
+    if (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX
+     && imageInfo.sharing.mode == DxvkSharedHandleMode::Import)
+      m_sharedHandle = hSharedHandle;
   }
 
 
   D3D11CommonTexture::~D3D11CommonTexture() {
 
+  }
+
+
+  Com<D3D11KeyedMutex> D3D11CommonTexture::GetKeyedMutex() {
+    if (m_keyedMutex == nullptr
+     && (m_desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX)) {
+      HANDLE sharedHandle = m_sharedHandle;
+
+      if (sharedHandle == INVALID_HANDLE_VALUE && m_image != nullptr)
+        sharedHandle = m_image->sharedHandle();
+
+      if (sharedHandle != INVALID_HANDLE_VALUE)
+        m_keyedMutex = new D3D11KeyedMutex(sharedHandle);
+    }
+
+    return m_keyedMutex;
   }
 
 

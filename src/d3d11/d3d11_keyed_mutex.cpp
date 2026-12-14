@@ -2,8 +2,8 @@
 
 #include "../util/log/log.h"
 
-#include <map>
 #include <mutex>
+#include <unordered_map>
 
 namespace dxvk {
 
@@ -21,30 +21,25 @@ namespace dxvk {
     // away together with the last texture using it, which keeps a
     // recycled handle from inheriting a stale key.
     std::mutex s_stateMutex;
-    std::map<UINT64, std::weak_ptr<D3D11KeyedMutexState>> s_states;
+    std::unordered_map<UINT64, std::weak_ptr<D3D11KeyedMutexState>> s_states;
 
     std::shared_ptr<D3D11KeyedMutexState> GetState(HANDLE sharedHandle) {
       std::lock_guard<std::mutex> guard(s_stateMutex);
 
       UINT64 id = UINT64(uintptr_t(sharedHandle));
 
-      for (auto it = s_states.begin(); it != s_states.end(); ) {
-        if (it->second.expired())
-          it = s_states.erase(it);
-        else
-          ++it;
-      }
-
       auto entry = s_states.find(id);
       if (entry != s_states.end()) {
         if (auto state = entry->second.lock())
           return state;
+
+        s_states.erase(entry);
       }
 
       auto state = std::make_shared<D3D11KeyedMutexState>();
       state->id = id;
 
-      s_states[id] = state;
+      s_states.emplace(id, state);
       return state;
     }
 
